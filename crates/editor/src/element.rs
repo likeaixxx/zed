@@ -930,7 +930,7 @@ impl EditorElement {
         editor_with_selections.update(cx, |editor, cx| {
             if editor.show_local_selections {
                 let mut layouts = Vec::new();
-                let newest = editor.selections.newest(&editor.display_snapshot(cx));
+                let newest = editor.selections.newest(&snapshot.display_snapshot);
                 for selection in local_selections.iter().cloned() {
                     let is_empty = selection.start == selection.end;
                     let is_newest = selection == newest;
@@ -1540,6 +1540,8 @@ impl EditorElement {
 
         let editor_settings = EditorSettings::get_global(cx);
         let scrollbar_settings = editor_settings.scrollbar;
+        // Collected lazily and shared by the visibility check and the markers, since finding
+        // remote cursors walks every excerpt.
         let mut scrollbar_cursors = None;
         let collect_cursors = || self.collect_scrollbar_cursors(snapshot, visible_row_range, cx);
         let show_scrollbars = match scrollbar_settings.show {
@@ -9050,33 +9052,32 @@ impl Element for EditorElement {
                         );
 
                     // relative rows are based on newest selection, even outside the visible area
-                    let current_selection_head = self.editor.update(cx, |editor, cx| {
-                        (editor.selections.count() != 0).then(|| {
-                            let newest = editor
-                                .selections
-                                .newest::<Point>(&editor.display_snapshot(cx));
+                    let editor = self.editor.read(cx);
+                    let current_selection_head = (editor.selections.count() != 0).then(|| {
+                        let newest = editor
+                            .selections
+                            .newest::<Point>(&snapshot.display_snapshot);
 
-                            SelectionLayout::new(
-                                newest,
-                                editor.selections.line_mode(),
-                                editor.cursor_offset_on_selection,
-                                editor.cursor_shape,
-                                &snapshot,
-                                true,
-                                true,
-                                None,
-                            )
-                            .head
-                            .row()
-                        })
+                        SelectionLayout::new(
+                            newest,
+                            editor.selections.line_mode(),
+                            editor.cursor_offset_on_selection,
+                            editor.cursor_shape,
+                            &snapshot,
+                            true,
+                            true,
+                            None,
+                        )
+                        .head
+                        .row()
                     });
 
-                    let run_indicator_rows = self.editor.update(cx, |editor, cx| {
-                        editor.active_run_indicators(start_row..end_row, window, cx)
+                    let run_indicator_rows = self.editor.read_with(cx, |editor, cx| {
+                        editor.active_run_indicators(start_row..end_row, &snapshot, cx)
                     });
 
-                    let mut breakpoint_rows = self.editor.update(cx, |editor, cx| {
-                        editor.active_breakpoints(start_row..end_row, window, cx)
+                    let mut breakpoint_rows = self.editor.read_with(cx, |editor, cx| {
+                        editor.active_breakpoints(start_row..end_row, &snapshot, cx)
                     });
 
                     for (display_row, (_, bp, state)) in &breakpoint_rows {
@@ -13180,6 +13181,26 @@ mod tests {
         let scrollbars = layout_scrollbars(150, cx);
         assert!(scrollbars.visible);
         assert!(scrollbars.cursor_markers.is_empty());
+
+        cx.update(|_, cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let scrollbar = settings.editor.scrollbar.get_or_insert_default();
+                    scrollbar.cursors = Some(true);
+                    scrollbar.show = Some(settings::ShowScrollbar::Always);
+                });
+            });
+        });
+        let scrollbars = layout_scrollbars(0, cx);
+        assert!(scrollbars.visible);
+        assert_eq!(
+            scrollbars
+                .cursor_markers
+                .iter()
+                .map(|(position, _)| position.row())
+                .collect::<Vec<_>>(),
+            [DisplayRow(0)]
+        );
     }
 
     #[gpui::test]
