@@ -683,7 +683,7 @@ impl JavaDependencies {
             store
                 .language_server_statuses()
                 .filter_map(|(id, status)| {
-                    let server = store.as_local()?.running_language_server_for_id(id)?;
+                    let server = store.language_server_for_id(id)?;
                     server
                         .capabilities()
                         .execute_command_provider
