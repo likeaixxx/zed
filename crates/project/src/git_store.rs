@@ -12606,6 +12606,8 @@ mod tests {
                 })
                 .is_err()
             );
+        }
+    }
 
     fn head_blame(ranges: &[(u8, std::ops::Range<u32>)]) -> Vec<git::blame::BlameEntry> {
         ranges
