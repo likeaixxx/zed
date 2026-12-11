@@ -46,6 +46,7 @@ serde_json.workspace = true
 settings.workspace = true
 sum_tree.workspace = true
 util.workspace = true
+which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]

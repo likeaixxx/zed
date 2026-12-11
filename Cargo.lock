@@ -3719,6 +3719,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "util",
+ "which",
  "workspace",
  "zlog",
 ]

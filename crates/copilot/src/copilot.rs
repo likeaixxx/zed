@@ -1336,8 +1336,23 @@ async fn get_copilot_lsp(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<PathBuf> {
     const PACKAGE_NAME: &str = "@github/copilot-language-server";
-    const SERVER_PATH: &str =
-        "node_modules/@github/copilot-language-server/dist/language-server.js";
+
+    let copilot_dir = paths::copilot_dir();
+
+    // Prefer a server that is already on disk: re-downloading it on every Copilot
+    // release is slow, and off the beaten path it simply fails.
+    if let Some(node_modules) = global_node_modules_dir()
+        && let Ok(binary_path) = copilot_lsp_binary_path_in(&node_modules)
+        && fs.is_file(&binary_path).await
+    {
+        return Ok(binary_path);
+    }
+
+    if let Ok(binary_path) = copilot_lsp_binary_path_in(&copilot_dir.join("node_modules"))
+        && fs.is_file(&binary_path).await
+    {
+        return Ok(binary_path);
+    }
 
     let bill = managed_resources::ResourceExecutionBill {
         root: managed_resources::ExecutionBillRoot::LanguageServer {
@@ -1346,59 +1361,20 @@ async fn get_copilot_lsp(
         reasoning: vec!["Set up the Copilot language server".into()],
         source: None,
     };
-    let latest_version = ManagedResourceStore::execute::<node_runtime::Npm, _>(
+    fs.create_dir(copilot_dir).await?;
+    ManagedResourceStore::execute::<node_runtime::Npm, _>(
         &node_runtime,
         "node".into(),
-        node_runtime::LatestNpmPackageVersion {
-            package: PACKAGE_NAME.into(),
-            requirement: None,
+        node_runtime::InstallNpmPackages {
+            directory: copilot_dir.clone(),
+            packages: vec![(PACKAGE_NAME.into(), "latest".into())],
         },
-        bill.clone(),
+        bill,
         cx,
     )
     .await??;
-    let server_path = paths::copilot_dir().join(SERVER_PATH);
-    let binary_path = copilot_lsp_native_binary_path()?;
 
-    fs.create_dir(paths::copilot_dir()).await?;
-
-    let should_install = if !fs.is_file(&binary_path).await
-        || fs
-            .metadata(&server_path)
-            .await
-            .log_err()
-            .flatten()
-            .is_none()
-    {
-        true
-    } else {
-        ManagedResourceStore::acquire::<node_runtime::Npm>(
-            &node_runtime,
-            "node".into(),
-            bill.clone(),
-            cx,
-        )
-        .await?
-        .installed_package_version(paths::copilot_dir(), PACKAGE_NAME)
-        .await
-        .log_err()
-        .flatten()
-        .is_none_or(|installed| installed < latest_version)
-    };
-    if should_install {
-        ManagedResourceStore::execute::<node_runtime::Npm, _>(
-            &node_runtime,
-            "node".into(),
-            node_runtime::InstallNpmPackages {
-                directory: paths::copilot_dir().clone(),
-                packages: vec![(PACKAGE_NAME.into(), "latest".into())],
-            },
-            bill,
-            cx,
-        )
-        .await??;
-    }
-
+    let binary_path = copilot_lsp_binary_path_in(&copilot_dir.join("node_modules"))?;
     if fs.is_file(&binary_path).await {
         return Ok(binary_path);
     }
@@ -1406,7 +1382,39 @@ async fn get_copilot_lsp(
     anyhow::bail!("GitHub Copilot native language server binary was not installed")
 }
 
-fn copilot_lsp_native_binary_path() -> anyhow::Result<PathBuf> {
+/// Returns npm's global installation directory, so an already installed Copilot
+/// language server can be reused instead of being downloaded into Zed's data directory.
+fn global_node_modules_dir() -> Option<PathBuf> {
+    // Tests run against throwaway data directories; resolving the developer's real
+    // npm prefix there would make results depend on the machine.
+    if cfg!(any(test, feature = "test-support")) {
+        return None;
+    }
+
+    if let Some(prefix) =
+        env::var_os("NPM_CONFIG_PREFIX").or_else(|| env::var_os("npm_config_prefix"))
+    {
+        let prefix = PathBuf::from(prefix);
+        let node_modules = if cfg!(target_os = "windows") {
+            prefix.join("node_modules")
+        } else {
+            prefix.join("lib").join("node_modules")
+        };
+        if node_modules.is_dir() {
+            return Some(node_modules);
+        }
+    }
+
+    // The npm shim resolves into `<prefix>/lib/node_modules/npm/bin/npm-cli.js`, so
+    // walking up to the `node_modules` ancestor finds the global root for homebrew
+    // and version-managed Node installations alike.
+    let npm = std::fs::canonicalize(which::which("npm").ok()?).ok()?;
+    npm.ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "node_modules"))
+        .map(Path::to_path_buf)
+}
+
+fn copilot_lsp_binary_path_in(node_modules_dir: &Path) -> anyhow::Result<PathBuf> {
     let platform = match env::consts::OS {
         "linux" => "linux",
         "macos" => "darwin",
@@ -1428,8 +1436,7 @@ fn copilot_lsp_native_binary_path() -> anyhow::Result<PathBuf> {
     } else {
         "copilot-language-server"
     };
-    Ok(paths::copilot_dir()
-        .join("node_modules")
+    Ok(node_modules_dir
         .join("@github")
         .join(package_name)
         .join(executable_name))
@@ -1453,10 +1460,10 @@ mod tests {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     #[gpui::test]
-    async fn up_to_date_copilot_uses_native_binary_without_installing(cx: &mut TestAppContext) {
+    async fn existing_native_binary_is_used_without_running_npm(cx: &mut TestAppContext) {
         use gpui::UpdateGlobal as _;
-        use managed_resources::{NpmCommandKind, ResourcePermission, ResourcePermissionRequest};
-        use std::{cell::RefCell, os::unix::fs::PermissionsExt, rc::Rc};
+        use managed_resources::ResourcePermission;
+        use std::os::unix::fs::PermissionsExt;
 
         // Copilot and Node acquisition both use the process-global data directory.
         cx.executor().allow_parking();
@@ -1464,7 +1471,7 @@ mod tests {
             let output = util::command::new_command(env::current_exe().expect("test executable"))
                 .args([
                     "--exact",
-                    "tests::up_to_date_copilot_uses_native_binary_without_installing",
+                    "tests::existing_native_binary_is_used_without_running_npm",
                     "--nocapture",
                 ])
                 .env("ZED_COPILOT_INSTALL_TEST_CHILD", "1")
@@ -1496,12 +1503,6 @@ esac
             std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755))
                 .expect("executable fixture");
         }
-        let package = paths::copilot_dir().join("node_modules/@github/copilot-language-server");
-        std::fs::create_dir_all(package.join("dist")).expect("cached package directory");
-        std::fs::write(package.join("package.json"), r#"{"version":"1.27.0"}"#)
-            .expect("installed version");
-        std::fs::write(package.join("dist/language-server.js"), "cached server")
-            .expect("cached server script");
         let platform = if cfg!(target_os = "macos") {
             "darwin"
         } else {
@@ -1535,20 +1536,9 @@ esac
                 });
             });
         });
-        let requested = Rc::new(RefCell::new(Vec::new()));
         let store = cx.new(|_| {
-            let requested = requested.clone();
-            ManagedResourceStore::new(Default::default(), move |request, _| {
-                let ResourcePermissionRequest::ExecuteCommand { command, .. } = request else {
-                    panic!("configured runtime must not need management");
-                };
-                let kind = command.kind();
-                requested.borrow_mut().push(kind);
-                Task::ready(if kind == NpmCommandKind::LatestVersion {
-                    ResourcePermission::Allowed
-                } else {
-                    ResourcePermission::Denied
-                })
+            ManagedResourceStore::new(Default::default(), |_, _| {
+                Task::ready(ResourcePermission::Denied)
             })
         });
         let binary = get_copilot_lsp(
@@ -1557,17 +1547,12 @@ esac
             &mut cx.to_async(),
         )
         .await
-        .expect("up-to-date Copilot installation");
+        .expect("existing Copilot installation");
         assert_eq!(binary, native_binary);
-        assert_eq!(*requested.borrow(), vec![NpmCommandKind::LatestVersion]);
-        let arguments = std::fs::read_to_string(npm.with_extension("args")).expect("npm ran");
-        assert!(arguments.lines().any(|argument| argument == "info"));
         assert!(
-            arguments
-                .lines()
-                .any(|argument| argument == "@github/copilot-language-server")
+            !npm.with_extension("args").exists(),
+            "an installed binary must be used without invoking npm"
         );
-        assert!(!arguments.lines().any(|argument| argument == "install"));
     }
 
     #[gpui::test]
