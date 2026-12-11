@@ -1339,8 +1339,8 @@ async fn get_copilot_lsp(
 
     let copilot_dir = paths::copilot_dir();
 
-    // Prefer a server that is already on disk: re-downloading it on every Copilot
-    // release is slow, and off the beaten path it simply fails.
+    // Prefer a server that is already on disk: re-downloading it for every Copilot
+    // release is slow and fails on unreliable networks.
     if let Some(node_modules) = global_node_modules_dir()
         && let Ok(binary_path) = copilot_lsp_binary_path_in(&node_modules)
         && fs.is_file(&binary_path).await
