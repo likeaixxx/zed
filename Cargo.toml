@@ -502,14 +502,17 @@ ztracing_macro = { path = "crates/ztracing_macro" }
 # GPUI crates
 #
 
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767", default-features = false }
-gpui_macros = { package = "gpui-macros", git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767", default-features = false }
-gpui_shared_string = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
-gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
-http_client = { package = "gpui_http_client", git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
-refineable = { package = "gpui_refineable", git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
-sum_tree = { package = "gpui_sum_tree", git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
+# GPUI is pinned to likeaixxx/gpui `feat-keymap-input` (branch of the 66c3bc71 base) so an
+# exact keybinding wins over the character a printable Option combo produces while a CJK
+# input source is active, e.g. `option-shift-l` no longer inserting `Ò` instead of a binding.
+gpui = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139", default-features = false }
+gpui_macros = { package = "gpui-macros", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+gpui_platform = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139", default-features = false }
+gpui_shared_string = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+gpui_util = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+http_client = { package = "gpui_http_client", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+refineable = { package = "gpui_refineable", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+sum_tree = { package = "gpui_sum_tree", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
 
 #
 # External crates
