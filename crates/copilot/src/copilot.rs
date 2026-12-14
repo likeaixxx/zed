@@ -2025,9 +2025,12 @@ esac
         }
     }
 
-    fn init_test(cx: &mut TestAppContext) {
+    #[ctor::ctor(unsafe)]
+    fn init_logger() {
         zlog::init_test();
+    }
 
+    fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
