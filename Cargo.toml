@@ -502,17 +502,15 @@ ztracing_macro = { path = "crates/ztracing_macro" }
 # GPUI crates
 #
 
-# GPUI is pinned to likeaixxx/gpui `feat-keymap-input` (branch of the 66c3bc71 base) so an
-# exact keybinding wins over the character a printable Option combo produces while a CJK
-# input source is active, e.g. `option-shift-l` no longer inserting `Ò` instead of a binding.
-gpui = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139", default-features = false }
-gpui_macros = { package = "gpui-macros", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
-gpui_platform = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139", default-features = false }
-gpui_shared_string = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
-gpui_util = { git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
-http_client = { package = "gpui_http_client", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
-refineable = { package = "gpui_refineable", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
-sum_tree = { package = "gpui_sum_tree", git = "https://github.com/likeaixxx/gpui", rev = "aee25b4461605ead09784cf80dc0ed27ac098139" }
+# Use the sibling checkout so Zed builds pick up local GPUI input fixes.
+gpui = { path = "../gpui/crates/gpui", default-features = false }
+gpui_macros = { package = "gpui-macros", path = "../gpui/crates/gpui_macros" }
+gpui_platform = { path = "../gpui/crates/gpui_platform", default-features = false }
+gpui_shared_string = { path = "../gpui/crates/gpui_shared_string" }
+gpui_util = { path = "../gpui/crates/gpui_util" }
+http_client = { package = "gpui_http_client", path = "../gpui/crates/http_client" }
+refineable = { package = "gpui_refineable", path = "../gpui/crates/refineable" }
+sum_tree = { package = "gpui_sum_tree", path = "../gpui/crates/sum_tree" }
 
 #
 # External crates
