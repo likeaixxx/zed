@@ -5235,8 +5235,8 @@ impl ThreadView {
                             .h_full()
                             .child(div().min_w_8().h_full().bg(linear_gradient(
                                 90.,
-                                linear_color_stop(self.activity_bar_bg(cx), 1.),
                                 linear_color_stop(self.activity_bar_bg(cx).opacity(0.2), 0.),
+                                linear_color_stop(self.activity_bar_bg(cx), 1.),
                             )))
                             .child(
                                 div().pr_0p5().bg(self.activity_bar_bg(cx)).child(
@@ -5353,8 +5353,8 @@ impl ThreadView {
                             .child(div().absolute().top_0().right_0().h_full().w_8().bg(
                                 linear_gradient(
                                     90.,
-                                    linear_color_stop(entry_bg, 1.),
                                     linear_color_stop(entry_bg.opacity(0.), 0.),
+                                    linear_color_stop(entry_bg, 1.),
                                 ),
                             ))
                             .tooltip(Tooltip::text(tooltip_text)),
@@ -7764,9 +7764,7 @@ fn network_grants_nothing(network: &SandboxNetPolicy) -> bool {
 /// row per granted path.
 fn sandbox_fs_rows(fs: &SandboxFsDisplay) -> Vec<SandboxRow> {
     match fs {
-        SandboxFsDisplay::Unrestricted => vec![SandboxRow::message(
-            "All paths except protected Git metadata",
-        )],
+        SandboxFsDisplay::Unrestricted => vec![SandboxRow::unrestricted_writes()],
         SandboxFsDisplay::Restricted(entries) if entries.is_empty() => {
             vec![SandboxRow::message("None")]
         }
@@ -10834,7 +10832,7 @@ impl ThreadView {
 
         let write_section = has_write.then(|| {
             let summary = if details.allow_fs_write_all {
-                "unrestricted except Git metadata".to_string()
+                format!("unrestricted except {}", agent::SANDBOX_WRITE_EXCEPTIONS)
             } else {
                 format!(
                     "{} {}",
@@ -11956,17 +11954,17 @@ impl ThreadView {
                     if use_card_layout {
                         this.bg(linear_gradient(
                             90.,
-                            linear_color_stop(self.tool_card_header_bg(cx), 1.),
                             linear_color_stop(self.tool_card_header_bg(cx).opacity(0.2), 0.),
+                            linear_color_stop(self.tool_card_header_bg(cx), 1.),
                         ))
                     } else {
                         this.bg(linear_gradient(
                             90.,
-                            linear_color_stop(cx.theme().colors().panel_background, 1.),
                             linear_color_stop(
                                 cx.theme().colors().panel_background.opacity(0.2),
                                 0.,
                             ),
+                            linear_color_stop(cx.theme().colors().panel_background, 1.),
                         ))
                     }
                 })
