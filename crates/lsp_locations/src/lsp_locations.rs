@@ -463,6 +463,7 @@ impl Render for LspLocationsPicker {
 
 struct LocationMatch {
     path: ProjectPath,
+    file_name: SharedString,
     buffer: Entity<Buffer>,
     anchor_range: Range<Anchor>,
     range: Range<usize>,
@@ -475,7 +476,8 @@ struct LocationMatch {
 /// A row in the grouped display list: a non-selectable file header, a match, or
 /// a separator between file groups. `selected_index` indexes into this list.
 enum Entry {
-    Header(ProjectPath),
+    /// Reuses the file metadata of the first match in the group.
+    Header(usize),
     Match(usize),
     Separator,
 }
@@ -547,7 +549,7 @@ impl LspLocationsDelegate {
                 if last_path.is_some() {
                     entries.push(Entry::Separator);
                 }
-                entries.push(Entry::Header(location_match.path.clone()));
+                entries.push(Entry::Header(match_index));
                 last_path = Some(&location_match.path);
             }
             max_line_number = max_line_number.max(location_match.line_number);
@@ -664,6 +666,8 @@ fn build_location_matches(locations: &[Location], cx: &App) -> Vec<LocationMatch
 
         matches.push(LocationMatch {
             path,
+            // A standalone file can be the worktree root and have an empty relative path.
+            file_name: SharedString::new(file.file_name(cx)),
             buffer: location.buffer.clone(),
             anchor_range: location.range.clone(),
             range: start_offset..end_offset,
@@ -791,13 +795,11 @@ impl PickerDelegate for LspLocationsDelegate {
                     .child(Divider::horizontal())
                     .into_any_element(),
             ),
-            Entry::Header(path) => {
+            Entry::Header(match_index) => {
+                let location_match = self.all_matches.get(*match_index)?;
+                let path = &location_match.path;
+                let file_name = location_match.file_name.clone();
                 let path_style = self.project.read(cx).path_style(cx);
-                let file_name = path
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string())
-                    .unwrap_or_default();
                 let directory = path
                     .path
                     .parent()
