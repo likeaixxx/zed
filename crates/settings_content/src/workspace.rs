@@ -585,6 +585,10 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: non_utf8
     pub active_encoding_button: Option<EncodingDisplayOptions>,
+    /// Which side of the status bar shows the Git History button.
+    ///
+    /// Default: right
+    pub git_history_button_position: Option<DockSide>,
     /// Whether to show an indicator while multi-stroke input is pending.
     /// If the input has a timeout, a countdown is shown and hovering the indicator pauses it.
     /// Its binding preview popover is disabled when the which-key popup is enabled.

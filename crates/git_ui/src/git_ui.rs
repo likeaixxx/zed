@@ -47,6 +47,7 @@ pub mod commit_view;
 mod conflict_view;
 mod diff_multibuffer;
 pub mod git_graph;
+mod git_history_panel;
 pub mod git_panel;
 mod git_panel_settings;
 pub mod git_picker;
@@ -65,6 +66,7 @@ pub mod unstaged_diff;
 
 pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
+pub use git_history_panel::GitHistoryPanel;
 
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
@@ -117,6 +119,7 @@ pub fn init(cx: &mut App) {
         branch_diff::BranchDiff::register(workspace, cx);
         CommitModal::register(workspace);
         git_panel::register(workspace);
+        git_history_panel::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
 

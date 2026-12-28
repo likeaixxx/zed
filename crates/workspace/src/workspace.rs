@@ -115,8 +115,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
 use settings::{
-    CenteredPaddingSettings, DefaultOpenBehavior, Settings, SettingsLocation, SettingsStore,
-    update_settings_file,
+    CenteredPaddingSettings, DefaultOpenBehavior, DockSide, Settings, SettingsLocation,
+    SettingsStore, update_settings_file,
 };
 
 use sqlez::{
@@ -2107,9 +2107,14 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
-        let left_dock_buttons = cx.new(|cx| PanelButtons::new(left_dock.clone(), cx));
-        let bottom_dock_buttons = cx.new(|cx| PanelButtons::new(bottom_dock.clone(), cx));
-        let right_dock_buttons = cx.new(|cx| PanelButtons::new(right_dock.clone(), cx));
+        let left_dock_buttons =
+            cx.new(|cx| PanelButtons::new(left_dock.clone(), DockSide::Left, cx));
+        let bottom_left_buttons =
+            cx.new(|cx| PanelButtons::new(bottom_dock.clone(), DockSide::Left, cx));
+        let bottom_right_buttons =
+            cx.new(|cx| PanelButtons::new(bottom_dock.clone(), DockSide::Right, cx));
+        let right_dock_buttons =
+            cx.new(|cx| PanelButtons::new(right_dock.clone(), DockSide::Right, cx));
         let multi_workspace = window
             .root::<MultiWorkspace>()
             .flatten()
@@ -2117,8 +2122,9 @@ impl Workspace {
         let status_bar = cx.new(|cx| {
             let mut status_bar = StatusBar::new(&center_pane, multi_workspace.clone(), window, cx);
             status_bar.add_left_item(left_dock_buttons, window, cx);
+            status_bar.add_left_item(bottom_left_buttons, window, cx);
             status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            status_bar.add_right_item(bottom_right_buttons, window, cx);
             status_bar
         });
 

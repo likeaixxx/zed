@@ -768,6 +768,22 @@ pub struct SearchCommitArgs {
     pub case_sensitive: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitFilters {
+    /// Case-insensitive substring of the author's name and email.
+    pub author: Option<SharedString>,
+    /// Inclusive lower bound on the author timestamp in Unix seconds.
+    pub since: Option<i64>,
+    /// Literal repository-relative file or directory.
+    pub path: Option<RepoPath>,
+}
+
+impl CommitFilters {
+    pub fn is_empty(&self) -> bool {
+        self.author.is_none() && self.since.is_none() && self.path.is_none()
+    }
+}
+
 pub fn commit_hash_search_query(query: &str) -> Option<&str> {
     let query = query.trim();
     (SHORT_SHA_LENGTH..=SHA256_HEX_LENGTH)
@@ -1124,7 +1140,24 @@ pub trait GitRepository: Send + Sync {
         log_source: LogSource,
         search_args: SearchCommitArgs,
         request_tx: Sender<Oid>,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.search_history_commits(
+            log_source,
+            search_args,
+            CommitFilters::default(),
+            request_tx,
+        )
+    }
+
+    fn search_history_commits(
+        &self,
+        log_source: LogSource,
+        search_args: SearchCommitArgs,
+        filters: CommitFilters,
+        request_tx: Sender<Oid>,
     ) -> BoxFuture<'_, Result<()>>;
+
+    fn history_tags(&self) -> BoxFuture<'_, Result<Vec<SharedString>>>;
 
     fn file_history_changed_files(
         &self,
@@ -3429,68 +3462,203 @@ impl GitRepository for RealGitRepository {
         .boxed()
     }
 
-    fn search_commits(
+    fn search_history_commits(
         &self,
         log_source: LogSource,
         search_args: SearchCommitArgs,
+        filters: CommitFilters,
         request_tx: Sender<Oid>,
     ) -> BoxFuture<'_, Result<()>> {
         let git = self.git_binary();
 
         async move {
-            let log_source_args = log_source.get_args()?;
-            // Git parses a few `log` options before `--grep`, so it would read a separate
-            // query like `-q` as one of them.
-            let grep_argument = format!("--grep={}", search_args.query);
-            let mut args = vec!["log", SEARCH_COMMIT_FORMAT];
-            let hash_query = commit_hash_search_query(search_args.query.as_str())
-                .map(|query| query.to_ascii_lowercase());
-
-            if hash_query.is_none() {
-                args.push("--fixed-strings");
-
-                if !search_args.case_sensitive {
-                    args.push("--regexp-ignore-case");
+            let search = async {
+                let follow_renames = matches!(&log_source, LogSource::Path(_));
+                let has_path_filter = filters.path.is_some();
+                anyhow::ensure!(
+                    !(follow_renames && has_path_filter),
+                    "A path filter cannot be combined with file history"
+                );
+                let mut args = Vec::new();
+                if follow_renames || has_path_filter {
+                    args.push("--literal-pathspecs");
                 }
 
-                args.push(&grep_argument);
+                let query = search_args.query.as_str();
+                let hash_query = commit_hash_search_query(query).map(str::to_ascii_lowercase);
+                let search_message = hash_query.is_none() && !query.is_empty();
+                // --grep can skip the rename commit that --follow needs to walk past.
+                // A multiline --grep pattern would also treat each line as a separate pattern.
+                let match_message_locally =
+                    search_message && (follow_renames || query.contains('\n'));
+                let message_query = match_message_locally.then(|| {
+                    if search_args.case_sensitive {
+                        Cow::Borrowed(query)
+                    } else {
+                        Cow::Owned(query.to_lowercase())
+                    }
+                });
+                let author_query = filters.author.as_ref().map(|author| author.to_lowercase());
+                let include_author =
+                    author_query.is_some() || filters.since.is_some() || match_message_locally;
+
+                // Git's --since uses committer time, but the graph displays author time.
+                let format = if match_message_locally {
+                    "--format=%H%n%at%n%an <%ae>%n%B"
+                } else if include_author {
+                    "--format=%H%n%at%n%an <%ae>"
+                } else {
+                    SEARCH_COMMIT_FORMAT
+                };
+                args.extend([
+                    "log",
+                    "--no-patch",
+                    "--no-notes",
+                    "--encoding=UTF-8",
+                    "-z",
+                    format,
+                ]);
+
+                // Git parses a few `log` options before `--grep`, so a separate query
+                // like `-q` would be read as one of them.
+                let grep_argument = format!("--grep={query}");
+                if search_message && !match_message_locally {
+                    args.push("--fixed-strings");
+                    if !search_args.case_sensitive {
+                        args.push("--regexp-ignore-case");
+                    }
+                    args.push(&grep_argument);
+                }
+
+                if has_path_filter {
+                    // Keep all merge parents in the traversal so matching ancestors aren't pruned.
+                    args.extend(["--no-follow", "--full-history"]);
+                }
+                let log_source_args = log_source.get_args()?;
+                args.extend(log_source_args.iter().map(|arg| arg.as_ref()));
+                if let Some(path) = &filters.path {
+                    args.push(if path.is_empty() {
+                        "."
+                    } else {
+                        path.as_unix_str()
+                    });
+                }
+
+                let mut child = git
+                    .build_command(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("starting git log for commit search")?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .context("failed to get git log stdout")?;
+                let mut stderr = child
+                    .stderr
+                    .take()
+                    .context("failed to get git log stderr")?;
+
+                let read_stdout = async {
+                    let mut reader = BufReader::new(stdout);
+                    let mut record_buffer = Vec::new();
+                    let mut commits_read = 0;
+                    loop {
+                        if commits_read == GRAPH_CHUNK_SIZE {
+                            // Give cancellation a chance even if Git keeps stdout ready.
+                            smol::future::yield_now().await;
+                            commits_read = 0;
+                        }
+                        record_buffer.clear();
+                        if reader.read_until(0, &mut record_buffer).await? == 0 {
+                            break;
+                        }
+                        commits_read += 1;
+
+                        let record = record_buffer
+                            .strip_suffix(&[0])
+                            .context("unterminated git log record")?;
+                        let record = String::from_utf8_lossy(record);
+                        let mut fields = record.splitn(4, '\n');
+                        let sha = fields.next().context("missing git log object ID")?;
+                        if let Some(query) = &hash_query
+                            && !sha.starts_with(query)
+                        {
+                            continue;
+                        }
+                        if include_author {
+                            let timestamp =
+                                fields.next().context("missing git log author timestamp")?;
+                            let author =
+                                fields.next().context("missing git log author identity")?;
+                            if let Some(since) = filters.since
+                                && timestamp
+                                    .parse::<i64>()
+                                    .context("invalid git log author timestamp")?
+                                    < since
+                            {
+                                continue;
+                            }
+                            if let Some(query) = &author_query
+                                && !author.to_lowercase().contains(query)
+                            {
+                                continue;
+                            }
+                        }
+                        if let Some(query) = &message_query {
+                            let message = fields.next().context("missing git log message")?;
+                            let matches = if search_args.case_sensitive {
+                                message.contains(query.as_ref())
+                            } else {
+                                message.to_lowercase().contains(query.as_ref())
+                            };
+                            if !matches {
+                                continue;
+                            }
+                        }
+                        let oid = Oid::from_str(sha).context("invalid git log object ID")?;
+                        if request_tx.send(oid).await.is_err() {
+                            break;
+                        }
+                    }
+                    anyhow::Ok(())
+                };
+                let read_stderr = async {
+                    let mut output = Vec::new();
+                    stderr
+                        .read_to_end(&mut output)
+                        .await
+                        .context("reading git log stderr")?;
+                    anyhow::Ok(output)
+                };
+                let wait_for_status = async { child.status().await.context("waiting for git log") };
+                let ((), stderr, status) =
+                    futures::try_join!(read_stdout, read_stderr, wait_for_status)?;
+                anyhow::ensure!(
+                    status.success(),
+                    "git log exited with {status}: {}",
+                    String::from_utf8_lossy(&stderr).trim_end()
+                );
+                Ok(())
+            };
+
+            select_biased! {
+                _ = request_tx.closed().fuse() => Ok(()),
+                result = search.fuse() => result,
             }
+        }
+        .boxed()
+    }
 
-            args.extend(log_source_args.iter().map(|arg| arg.as_ref()));
-            let mut command = git.build_command(&args);
-            command.stdout(Stdio::piped());
-            command.stderr(Stdio::null());
-
-            let mut child = command.spawn()?;
-            let stdout = child.stdout.take().context("failed to get stdout")?;
-            let mut reader = BufReader::new(stdout);
-
-            let mut line_buffer = String::new();
-
-            loop {
-                line_buffer.clear();
-                let bytes_read = reader.read_line(&mut line_buffer).await?;
-
-                if bytes_read == 0 {
-                    break;
-                }
-
-                let sha = line_buffer.trim_end_matches('\n');
-                if let Some(hash_query) = hash_query.as_ref()
-                    && !sha.to_ascii_lowercase().starts_with(hash_query)
-                {
-                    continue;
-                }
-
-                if let Ok(oid) = Oid::from_str(sha)
-                    && request_tx.send(oid).await.is_err()
-                {
-                    break;
-                }
-            }
-
-            child.status().await?;
-            Ok(())
+    fn history_tags(&self) -> BoxFuture<'_, Result<Vec<SharedString>>> {
+        let git = self.git_binary();
+        async move {
+            let tags = git
+                .run(&["for-each-ref", "--format=%(refname)", "refs/tags/"])
+                .await?;
+            Ok(tags.lines().map(SharedString::from).collect())
         }
         .boxed()
     }
@@ -5048,6 +5216,203 @@ mod tests {
             }
             assert_eq!(found, vec![commit_sha], "query {query:?}");
         }
+    }
+
+    #[gpui::test]
+    async fn test_history_search_intersects_filters(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let root = repo_dir.path();
+        git_init_repo(root);
+        fs::create_dir(root.join("docs")).unwrap();
+
+        // A future author date keeps the fixture's committer date below the cutoff.
+        let since = 4_102_444_800;
+        let commit = |path: &str, message: &str, author: &str, author_timestamp: i64| -> Oid {
+            fs::write(
+                root.join(path),
+                format!("{message}\n{author}\n{author_timestamp}\n"),
+            )
+            .unwrap();
+            git_command(root, ["--literal-pathspecs", "add", "--", path]);
+            git_command(
+                root,
+                [
+                    "commit",
+                    "-m",
+                    message,
+                    "--author",
+                    author,
+                    "--date",
+                    &format!("@{author_timestamp} +0000"),
+                ],
+            );
+            git_command_output(root, ["rev-parse", "HEAD"])
+                .parse()
+                .unwrap()
+        };
+        let alice = "Alice [Dev] <alice@example.com>";
+        let path = "docs/[a].txt";
+        let matching = commit(path, "Update [Index]", alice, since);
+        let older = commit(path, "Old [Index]", alice, since - 1);
+        commit(path, "Improve [Index]", "Bob <bob@example.com>", since);
+        let other_path = commit("docs/a.txt", "Update [Index]", alice, since);
+        let other_message = commit(path, "Update Index", alice, since);
+        git_command(root, ["switch", "-c", "feature"]);
+        let other_branch = commit(path, "Add [Index]", alice, since);
+
+        let repository =
+            RealGitRepository::new(&root.join(".git"), None, Some("git".into()), cx.executor())
+                .unwrap();
+        let filters = CommitFilters {
+            author: Some("ALICE [DEV]".into()),
+            since: Some(since),
+            path: Some(repo_path(path)),
+        };
+        let search = async |source, query: &str, filters| {
+            let (request_tx, request_rx) = async_channel::unbounded();
+            repository
+                .search_history_commits(
+                    source,
+                    SearchCommitArgs {
+                        query: query.into(),
+                        case_sensitive: false,
+                    },
+                    filters,
+                    request_tx,
+                )
+                .await
+                .unwrap();
+            std::iter::from_fn(|| request_rx.try_recv().ok()).collect::<HashSet<_>>()
+        };
+        let main = LogSource::Branch("refs/heads/main".into());
+
+        assert_eq!(
+            search(LogSource::All, "[index]", filters.clone()).await,
+            HashSet::from([matching, other_branch])
+        );
+        assert_eq!(
+            search(main.clone(), "[index]", filters.clone()).await,
+            HashSet::from([matching])
+        );
+        assert_eq!(
+            search(main.clone(), "", filters.clone()).await,
+            HashSet::from([matching, other_message])
+        );
+        assert_eq!(
+            search(
+                LogSource::All,
+                &matching.display_short().to_ascii_uppercase(),
+                filters.clone()
+            )
+            .await,
+            HashSet::from([matching])
+        );
+        assert!(
+            search(LogSource::All, &older.display_short(), filters.clone())
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            search(
+                main,
+                "[index]",
+                CommitFilters {
+                    author: Some("ALICE@EXAMPLE.COM".into()),
+                    path: Some(repo_path("docs")),
+                    ..filters
+                }
+            )
+            .await,
+            HashSet::from([matching, other_path])
+        );
+
+        let (request_tx, _request_rx) = async_channel::unbounded();
+        let error = repository
+            .search_history_commits(
+                LogSource::Branch("refs/heads/missing".into()),
+                SearchCommitArgs {
+                    query: "[index]".into(),
+                    case_sensitive: false,
+                },
+                CommitFilters::default(),
+                request_tx,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("refs/heads/missing"),
+            "{error:#}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_history_search_follows_file_renames(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let root = repo_dir.path();
+        git_init_repo(root);
+        fs::write(root.join("before.txt"), "contents\n").unwrap();
+        git_command(root, ["add", "before.txt"]);
+        git_command(root, ["commit", "-m", "Add file\n\nDetails here"]);
+        let initial: Oid = git_command_output(root, ["rev-parse", "HEAD"])
+            .parse()
+            .unwrap();
+        git_command(root, ["mv", "before.txt", "after.txt"]);
+        git_command(root, ["commit", "-m", "Rename file"]);
+
+        let repository =
+            RealGitRepository::new(&root.join(".git"), None, Some("git".into()), cx.executor())
+                .unwrap();
+        for query in ["Details here", "Add file\n\nDetails here"] {
+            let (request_tx, request_rx) = async_channel::unbounded();
+            repository
+                .search_commits(
+                    LogSource::Path(repo_path("after.txt")),
+                    SearchCommitArgs {
+                        query: query.into(),
+                        case_sensitive: true,
+                    },
+                    request_tx,
+                )
+                .await
+                .unwrap();
+            assert_eq!(request_rx.try_recv().unwrap(), initial);
+            assert_eq!(
+                request_rx.try_recv(),
+                Err(async_channel::TryRecvError::Closed)
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_history_tags_returns_full_refs(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let root = repo_dir.path();
+        git_init_repo(root);
+        git_command(root, ["commit", "--allow-empty", "-m", "Initial commit"]);
+        git_command(root, ["tag", "v2"]);
+        git_command(root, ["tag", "-a", "releases/v1", "-m", "Release 1"]);
+        git_command(root, ["branch", "v2"]);
+        git_command(root, ["pack-refs", "--all"]);
+
+        let repository =
+            RealGitRepository::new(&root.join(".git"), None, Some("git".into()), cx.executor())
+                .unwrap();
+        assert_eq!(
+            repository.history_tags().await.unwrap(),
+            [
+                SharedString::from("refs/tags/releases/v1"),
+                SharedString::from("refs/tags/v2")
+            ]
+        );
     }
 
     #[gpui::test]

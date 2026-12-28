@@ -2091,6 +2091,8 @@
     "line_endings_button": false,
     // Control when to show the active encoding in the status bar.
     "active_encoding_button": "non_utf8",
+    // Which side of the status bar shows the Git History button: "left" or "right".
+    "git_history_button_position": "right",
     // Whether to show an indicator while multi-stroke input is pending.
     // If the input has a timeout, a countdown is shown and hovering pauses it.
     // Its binding preview popover is disabled when "which_key.enabled" is true.

@@ -39,11 +39,12 @@ use git::{
     blame::Blame,
     parse_git_remote_url,
     repository::{
-        Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
-        CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
-        GitAccess, GitCommitTemplate, GitRepository, InitialGraphCommitData, LogOrder, LogSource,
-        PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs,
-        UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag, is_binary_content,
+        Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitFilters,
+        CommitOptions, CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions,
+        FileHistoryChangedFileSets, GitAccess, GitCommitTemplate, GitRepository,
+        InitialGraphCommitData, LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput,
+        RepoPath, ResetMode, SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree,
+        delete_branch_flag, is_binary_content,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -4329,40 +4330,24 @@ impl GitStore {
         };
 
         let (request_tx, request_rx) = async_channel::unbounded();
-        repository_handle.update(&mut cx, |repository, cx| {
-            repository.search_commits(log_source, search_args, request_tx, cx);
+        let search_task = repository_handle.update(&mut cx, |repository, cx| {
+            repository.search_history_commits(
+                log_source,
+                search_args,
+                CommitFilters::default(),
+                request_tx,
+                cx,
+            )
         });
 
-        let (mut response_tx, response_rx) = mpsc::unbounded();
-        cx.background_spawn(async move {
-            let mut shas = Vec::new();
-
-            while let Ok(sha) = request_rx.recv().await {
-                shas.push(sha.to_string());
-
-                if shas.len() >= CHUNK_SIZE {
-                    if response_tx
-                        .send(Ok(proto::SearchCommitsResponse {
-                            shas: mem::take(&mut shas),
-                        }))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-
-            if !shas.is_empty() {
-                response_tx
-                    .send(Ok(proto::SearchCommitsResponse { shas }))
-                    .await
-                    .ok();
-            }
-        })
-        .detach();
-
-        Ok(response_rx)
+        let responses = request_rx.chunks(CHUNK_SIZE).map(|shas| {
+            Ok(proto::SearchCommitsResponse {
+                shas: shas.into_iter().map(|sha| sha.to_string()).collect(),
+            })
+        });
+        let failure =
+            stream::once(search_task).filter_map(|result| future::ready(result.err().map(Err)));
+        Ok(responses.chain(failure))
     }
 
     async fn handle_edit_ref(
@@ -7523,66 +7508,89 @@ impl Repository {
         request_tx: async_channel::Sender<Oid>,
         cx: &mut Context<Self>,
     ) {
+        self.search_history_commits(
+            log_source,
+            search_args,
+            CommitFilters::default(),
+            request_tx,
+            cx,
+        )
+        .detach_and_log_err(cx);
+    }
+
+    pub fn search_history_commits(
+        &mut self,
+        log_source: LogSource,
+        search_args: SearchCommitArgs,
+        filters: CommitFilters,
+        request_tx: async_channel::Sender<Oid>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         let repository_state = self.repository_state.clone();
         let repository_id = self.id;
 
         cx.background_spawn(async move {
-            let repo_state = repository_state.await;
+            let search = async {
+                match repository_state.await.map_err(|error| anyhow!(error))? {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend
+                            .search_history_commits(
+                                log_source,
+                                search_args,
+                                filters,
+                                request_tx.clone(),
+                            )
+                            .await
+                    }
+                    RepositoryState::Remote(RemoteRepositoryState { client, project_id }) => {
+                        anyhow::ensure!(
+                            filters.is_empty(),
+                            "Commit history filters are only supported locally"
+                        );
+                        let mut responses = client
+                            .request_stream(proto::SearchCommits {
+                                project_id: project_id.to_proto(),
+                                repository_id: repository_id.to_proto(),
+                                log_source: Some(log_source_to_proto(&log_source)),
+                                query: search_args.query.to_string(),
+                                case_sensitive: search_args.case_sensitive,
+                            })
+                            .await
+                            .context("requesting remote commit search")?;
 
-            match repo_state {
-                Ok(RepositoryState::Local(LocalRepositoryState { backend, .. })) => {
-                    backend
-                        .search_commits(log_source, search_args, request_tx)
-                        .await
-                        .log_err();
-                }
-
-                Ok(RepositoryState::Remote(RemoteRepositoryState { client, project_id })) => {
-                    let result = client
-                        .request_stream(proto::SearchCommits {
-                            project_id: project_id.to_proto(),
-                            repository_id: repository_id.to_proto(),
-                            log_source: Some(log_source_to_proto(&log_source)),
-                            query: search_args.query.to_string(),
-                            case_sensitive: search_args.case_sensitive,
-                        })
-                        .await;
-
-                    let mut stream = match result {
-                        Ok(stream) => stream,
-                        Err(error) => {
-                            log::error!("failed to search commits remotely: {error:?}");
-                            return;
-                        }
-                    };
-
-                    while let Some(response) = stream.next().await {
-                        let response = match response {
-                            Ok(response) => response,
-                            Err(error) => {
-                                log::error!(
-                                    "failed to receive remote commit search results: {error:?}"
-                                );
-                                return;
-                            }
-                        };
-
-                        for sha in &response.shas {
-                            let Ok(oid) = Oid::from_str(sha) else {
-                                return;
-                            };
-                            if request_tx.send(oid).await.is_err() {
-                                return;
+                        while let Some(response) = responses.next().await {
+                            for sha in response?.shas {
+                                let oid = Oid::from_str(&sha)
+                                    .context("invalid remote commit search object ID")?;
+                                if request_tx.send(oid).await.is_err() {
+                                    return Ok(());
+                                }
                             }
                         }
+                        Ok(())
                     }
                 }
-                Err(error) => {
-                    log::error!("failed to get repository state for commit search: {error}");
-                }
             };
+
+            futures::select_biased! {
+                _ = request_tx.closed().fuse() => Ok(()),
+                result = search.fuse() => result,
+            }
         })
-        .detach();
+    }
+
+    pub fn history_tags(&mut self, cx: &mut Context<Self>) -> Task<Result<Vec<SharedString>>> {
+        let repository_state = self.repository_state.clone();
+        cx.background_spawn(async move {
+            match repository_state.await.map_err(|error| anyhow!(error))? {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.history_tags().await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("History tags are only supported locally")
+                }
+            }
+        })
     }
 
     pub fn graph_data(
@@ -13969,6 +13977,64 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    #[gpui::test]
+    async fn test_history_search_with_empty_filters_uses_fake_backend(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(Path::new("/project"), json!({ ".git": {} }))
+            .await;
+        let sha = Oid::from_bytes(&[1; 20]).unwrap();
+        fs.set_commit_data(
+            Path::new("/project/.git"),
+            [(
+                CommitData {
+                    sha,
+                    parents: SmallVec::new(),
+                    author_name: "Alice".into(),
+                    author_email: "alice@example.com".into(),
+                    commit_timestamp: 1,
+                    subject: "Update [index]".into(),
+                    message: "Update [index]".into(),
+                },
+                false,
+            )],
+        );
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let repository =
+            project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+
+        for (query, case_sensitive, expected) in [
+            ("[INDEX]", false, Some(sha)),
+            ("[INDEX]", true, None),
+            ("0101010", true, Some(sha)),
+        ] {
+            let (request_tx, request_rx) = async_channel::unbounded();
+            repository
+                .update(cx, |repository, cx| {
+                    repository.search_history_commits(
+                        LogSource::All,
+                        SearchCommitArgs {
+                            query: query.into(),
+                            case_sensitive,
+                        },
+                        CommitFilters::default(),
+                        request_tx,
+                        cx,
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(request_rx.try_recv().ok(), expected, "query {query:?}");
+            assert_eq!(
+                request_rx.try_recv(),
+                Err(async_channel::TryRecvError::Closed)
+            );
+        }
     }
 
     #[gpui::property_test(config = ProptestConfig {
