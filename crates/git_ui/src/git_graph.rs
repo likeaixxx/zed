@@ -9573,10 +9573,8 @@ mod tests {
         let draw_details = |cx: &mut gpui::VisualTestContext| {
             cx.draw(
                 point(px(0.), px(0.)),
-                gpui::size(px(400.), px(160.)),
-                |window, cx| {
-                    graph.update(cx, |graph, cx| graph.render_commit_detail_panel(window, cx))
-                },
+                gpui::size(px(800.), px(200.)),
+                |_, _| graph.clone().into_any_element(),
             );
         };
         draw_details(cx);
