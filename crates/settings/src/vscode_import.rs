@@ -845,6 +845,7 @@ impl VsCodeSettings {
             cursor_position_button: None,
             line_endings_button: None,
             active_encoding_button: None,
+            git_history_button_position: None,
             pending_keystrokes_indicator: None,
         })
     }

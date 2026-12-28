@@ -12,11 +12,11 @@ use git::{
     Oid, RunHook,
     blame::Blame,
     repository::{
-        AskPassDelegate, Branch, CommitData, CommitDataReader, CommitDetails, CommitOptions,
-        CreateWorktreeTarget, FetchOptions, FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE,
-        GitAccess, GitRepository, InitialGraphCommitData, LogOrder, LogSource, PushOptions,
-        RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs, Worktree, commit_hash_search_query,
-        original_repo_path_from_common_dir,
+        AskPassDelegate, Branch, CommitData, CommitDataReader, CommitDetails, CommitFilters,
+        CommitOptions, CreateWorktreeTarget, FetchOptions, FileHistoryChangedFileSets,
+        GRAPH_CHUNK_SIZE, GitAccess, GitRepository, InitialGraphCommitData, LogOrder, LogSource,
+        PushOptions, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs, Worktree,
+        commit_hash_search_query, original_repo_path_from_common_dir,
     },
     stash::GitStash,
     status::{
@@ -1647,13 +1647,18 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
-    fn search_commits(
+    fn search_history_commits(
         &self,
         _log_source: LogSource,
         search_args: SearchCommitArgs,
+        filters: CommitFilters,
         request_tx: Sender<Oid>,
     ) -> BoxFuture<'_, Result<()>> {
         async move {
+            anyhow::ensure!(
+                filters.is_empty(),
+                "Fake Git does not support history filters"
+            );
             let hash_query = commit_hash_search_query(search_args.query.as_str())
                 .map(|query| query.to_ascii_lowercase());
             let message_query = if search_args.case_sensitive {
@@ -1696,6 +1701,19 @@ impl GitRepository for FakeGitRepository {
             Ok(())
         }
         .boxed()
+    }
+
+    fn history_tags(&self) -> BoxFuture<'_, Result<Vec<SharedString>>> {
+        self.with_state_async(false, |state| {
+            let mut tags = state
+                .refs
+                .keys()
+                .filter(|name| name.starts_with("refs/tags/"))
+                .map(|name| SharedString::from(name.as_str()))
+                .collect::<Vec<_>>();
+            tags.sort_unstable();
+            Ok(tags)
+        })
     }
 
     fn file_history_changed_files(

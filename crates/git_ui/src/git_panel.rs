@@ -7873,13 +7873,16 @@ impl GitPanel {
                                 .icon_size(IconSize::Small)
                                 .tooltip(|_window, cx| {
                                     Tooltip::for_action(
-                                        "Open Git Graph",
-                                        &crate::git_graph::Open,
+                                        "Open Git History",
+                                        &crate::git_history_panel::Open,
                                         cx,
                                     )
                                 })
                                 .on_click(|_, window, cx| {
-                                    window.dispatch_action(crate::git_graph::Open.boxed_clone(), cx)
+                                    window.dispatch_action(
+                                        crate::git_history_panel::Open.boxed_clone(),
+                                        cx,
+                                    );
                                 }),
                         ),
                 ),
