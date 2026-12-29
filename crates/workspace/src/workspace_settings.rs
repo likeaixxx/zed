@@ -9,7 +9,7 @@ pub use settings::{
     PaneSplitDirectionHorizontal, PaneSplitDirectionVertical, RegisterSetting,
     RestoreOnStartupBehavior, Settings,
 };
-use settings::{CommandAliasTarget, DockSide, SettingsStore};
+use settings::{CommandAliasTarget, SettingsStore};
 
 #[derive(RegisterSetting)]
 pub struct WorkspaceSettings {
@@ -223,7 +223,7 @@ pub struct StatusBarSettings {
     pub cursor_position_button: bool,
     pub line_endings_button: bool,
     pub active_encoding_button: EncodingDisplayOptions,
-    pub git_history_button_position: DockSide,
+    pub git_history_button: bool,
     pub pending_keystrokes_indicator: bool,
 }
 
@@ -237,9 +237,7 @@ impl Settings for StatusBarSettings {
             cursor_position_button: status_bar.cursor_position_button.unwrap(),
             line_endings_button: status_bar.line_endings_button.unwrap(),
             active_encoding_button: status_bar.active_encoding_button.unwrap(),
-            git_history_button_position: status_bar
-                .git_history_button_position
-                .unwrap_or(DockSide::Right),
+            git_history_button: status_bar.git_history_button.unwrap_or(true),
             pending_keystrokes_indicator: status_bar.pending_keystrokes_indicator.unwrap(),
         }
     }

@@ -9,12 +9,12 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, WeakEntity, actions, uniform_list,
 };
 use project::git_store::{GitStore, GitStoreEvent, Repository, RepositoryEvent};
-use settings::{DockSide, Settings};
+use settings::{DockSide, RegisterSetting, Settings, SettingsContent};
 use time::{Duration, OffsetDateTime};
 use ui::{ContextMenu, ListItem, PopoverMenu, Tooltip, WithScrollbar, prelude::*};
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{
-    StatusBarSettings, Workspace,
+    HideStatusItem, StatusBarSettings, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
@@ -358,6 +358,23 @@ impl History {
             let source = reference.map(LogSource::Branch).unwrap_or_default();
             self.graph
                 .update(cx, |graph, cx| graph.set_history_scope(source, cx));
+        }
+    }
+}
+
+#[derive(RegisterSetting)]
+struct GitHistoryPanelSettings {
+    dock: DockSide,
+}
+
+impl Settings for GitHistoryPanelSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        Self {
+            dock: content
+                .git_history_panel
+                .as_ref()
+                .and_then(|settings| settings.dock)
+                .unwrap_or(DockSide::Right),
         }
     }
 }
@@ -873,8 +890,10 @@ impl Panel for GitHistoryPanel {
         Some(px(160.))
     }
 
-    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::GitGraph)
+    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
+        StatusBarSettings::get_global(cx)
+            .git_history_button
+            .then_some(IconName::GitGraph)
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
@@ -882,7 +901,16 @@ impl Panel for GitHistoryPanel {
     }
 
     fn bottom_dock_button_side(&self, cx: &App) -> DockSide {
-        StatusBarSettings::get_global(cx).git_history_button_position
+        GitHistoryPanelSettings::get_global(cx).dock
+    }
+
+    fn hide_button_setting(&self, _: &App) -> Option<HideStatusItem> {
+        Some(HideStatusItem::new(|settings| {
+            settings
+                .status_bar
+                .get_or_insert_default()
+                .git_history_button = Some(false);
+        }))
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {
@@ -1007,7 +1035,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    async fn history_button_moves_to_the_configured_status_bar_side(cx: &mut TestAppContext) {
+    async fn history_button_respects_visibility_and_dock_settings(cx: &mut TestAppContext) {
         use gpui::UpdateGlobal as _;
 
         cx.update(|cx| {
@@ -1035,29 +1063,43 @@ mod tests {
                 window.draw(cx).clear(cx);
                 window.viewport_size().width / 2.
             });
-            let bounds = cx
-                .debug_bounds(GitHistoryPanel::persistent_name())
-                .expect("Git History status bar button");
-            if bounds.center().x < midpoint {
+            let bounds = cx.debug_bounds(GitHistoryPanel::persistent_name())?;
+            Some(if bounds.center().x < midpoint {
                 DockSide::Left
             } else {
                 DockSide::Right
-            }
+            })
+        };
+        let update_settings = |cx: &mut gpui::VisualTestContext, settings: &str| {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store
+                        .set_user_settings(settings, cx)
+                        .expect("valid Git History button settings");
+                });
+            });
+            cx.run_until_parked();
         };
 
-        assert_eq!(button_side(cx), DockSide::Right);
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store
-                    .set_user_settings(
-                        r#"{"status_bar":{"git_history_button_position":"left"}}"#,
-                        cx,
-                    )
-                    .expect("valid Git History button settings");
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(button_side(cx), DockSide::Left);
+        assert_eq!(button_side(cx), Some(DockSide::Right));
+        update_settings(
+            cx,
+            r#"{
+                "status_bar": {"git_history_button": true},
+                "git_history_panel": {"dock": "left"},
+                "git_panel": {"dock": "right"}
+            }"#,
+        );
+        assert_eq!(button_side(cx), Some(DockSide::Left));
+
+        update_settings(
+            cx,
+            r#"{
+                "status_bar": {"git_history_button": false},
+                "git_history_panel": {"dock": "left"}
+            }"#,
+        );
+        assert_eq!(button_side(cx), None);
     }
 
     #[gpui::test]

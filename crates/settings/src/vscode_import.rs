@@ -205,6 +205,7 @@ impl VsCodeSettings {
             git: self.git_settings_content(),
             git_panel: self.git_panel_settings_content(),
             git_graph: None,
+            git_history_panel: None,
             global_lsp_settings: skip_default(GlobalLspSettingsContent {
                 semantic_token_rules: self.semantic_token_rules(),
                 ..GlobalLspSettingsContent::default()
@@ -845,7 +846,7 @@ impl VsCodeSettings {
             cursor_position_button: None,
             line_endings_button: None,
             active_encoding_button: None,
-            git_history_button_position: None,
+            git_history_button: None,
             pending_keystrokes_indicator: None,
         })
     }
