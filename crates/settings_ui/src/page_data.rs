@@ -4195,7 +4195,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 13] {
+    fn status_bar_section() -> [SettingsPageItem; 15] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4212,6 +4212,48 @@ fn window_and_layout_page() -> SettingsPage {
                             .project_panel
                             .get_or_insert_default()
                             .button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Git History Button",
+                description: "Show the Git History button in the status bar.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("status_bar.git_history_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .git_history_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .git_history_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Git History Button Position",
+                description: "Choose which side of the status bar shows the Git History button.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("git_history_panel.dock"),
+                    pick: |settings_content| {
+                        settings_content.git_history_panel.as_ref()?.dock.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .git_history_panel
+                            .get_or_insert_default()
+                            .dock = value;
                     },
                 }),
                 metadata: None,
