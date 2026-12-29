@@ -3809,6 +3809,7 @@ impl GitGraph {
     ) -> impl IntoElement {
         v_flex()
             .flex_none()
+            .w_full()
             .child(self.render_commit_metadata(window, cx))
             .child(Divider::horizontal())
             .child(self.render_commit_message(window, cx))
