@@ -331,7 +331,6 @@ impl ChangedFileEntry {
         commit_sha: SharedString,
         repository: WeakEntity<Repository>,
         workspace: WeakEntity<Workspace>,
-        open_on_double_click: bool,
     ) -> AnyElement {
         let file_name = self.file_name.clone();
         let dir_path = self.dir_path.clone();
@@ -360,22 +359,12 @@ impl ChangedFileEntry {
                 } else {
                     format!("{}/{}", dir_path, file_name).into()
                 };
-                let label = if open_on_double_click {
-                    "Double-click to View Changes"
-                } else {
-                    "View Changes"
-                };
-                move |_, cx| Tooltip::with_meta(label, None, meta.clone(), cx)
+                move |_, cx| Tooltip::with_meta("View Changes", None, meta.clone(), cx)
             })
             .on_click({
                 let entry = self.clone();
-                move |event, window, cx| {
-                    if !open_on_double_click
-                        || !matches!(event, ClickEvent::Mouse(_))
-                        || event.click_count() >= 2
-                    {
-                        entry.open_in_commit_view(&commit_sha, &repository, &workspace, window, cx);
-                    }
+                move |_, window, cx| {
+                    entry.open_in_commit_view(&commit_sha, &repository, &workspace, window, cx);
                 }
             })
             .into_any_element()
@@ -3350,7 +3339,6 @@ impl GitGraph {
                                 commit_sha.clone(),
                                 repository.clone(),
                                 workspace.clone(),
-                                is_history_panel,
                             ),
                             entry.depth,
                         ),
@@ -3389,7 +3377,6 @@ impl GitGraph {
                         commit_sha.clone(),
                         repository.clone(),
                         workspace.clone(),
-                        is_history_panel,
                     )
                 }
             }
